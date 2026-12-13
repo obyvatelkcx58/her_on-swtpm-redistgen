@@ -1,8 +1,6 @@
 *.log
 
-# make build: the packages (out/dist), the upstream sources and build logs
-# (out/build), the tarball of a release
-out/
+out/build/
 
 __pycache__/
 *.pyc
