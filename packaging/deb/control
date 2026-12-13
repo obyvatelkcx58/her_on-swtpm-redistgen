@@ -1,0 +1,14 @@
+Package: swtpm20-service
+Version: @VERSION@
+Architecture: all
+Maintainer: her_on-swtpm-redistgen
+Installed-Size: @SIZE@
+Depends: swtpm (>= 0.10), systemd, kmod
+Recommends: swtpm-tools
+Section: admin
+Priority: optional
+Homepage: https://github.com/obyvatelkcx58/her_on-swtpm-redistgen
+Description: swtpm as the TPM 2.0 of this host
+ swtpm20.service runs swtpm with the vTPM proxy of the kernel and links its
+ devices as /dev/swtpm20-tpm and /dev/swtpm20-tpmrm. Without the vTPM proxy
+ (WSL) it falls back to a CUSE device, else to TCP on 127.0.0.1:2321.

@@ -1,0 +1,15 @@
+#!/bin/sh
+# postrm of @NAME@-service (a template, see postinst), as dh_installsystemd makes it.
+# The TPM state stays in /var/lib/swtpm/@NAME@, also on purge.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi
+if [ "$1" = remove ] && [ -x /usr/bin/deb-systemd-helper ]; then
+    deb-systemd-helper mask @NAME@.service >/dev/null || true
+fi
+if [ "$1" = purge ] && [ -x /usr/bin/deb-systemd-helper ]; then
+    deb-systemd-helper purge @NAME@.service >/dev/null || true
+    deb-systemd-helper unmask @NAME@.service >/dev/null || true
+fi

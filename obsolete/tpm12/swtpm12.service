@@ -1,0 +1,23 @@
+[Unit]
+Description=swtpm TPM 1.2, obsolete (/dev/swtpm12-tpm)
+Documentation=man:swtpm(8)
+# Containers given /dev/swtpm12-tpm start after it.
+Before=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/swtpm12
+ExecStart=/usr/libexec/swtpm12/swtpm12 run
+ExecStartPost=/usr/libexec/swtpm12/swtpm12 wait
+ExecStopPost=/usr/libexec/swtpm12/swtpm12 cleanup
+KillMode=mixed
+Restart=on-failure
+RestartSec=2
+StateDirectory=swtpm/swtpm12
+StateDirectoryMode=0700
+RuntimeDirectory=swtpm12
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

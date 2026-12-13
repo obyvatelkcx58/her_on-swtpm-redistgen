@@ -1,0 +1,29 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: The tag is the version
+        run: test "${GITHUB_REF_NAME#v}" = "$(tr -d '[:space:]' <version)"
+      - run: make test
+      # libtpms and swtpm with their test suites.
+      - run: make build
+      - run: make test-dist
+      - run: make tarball
+      - run: cd out && sha256sum swtpm-redist-*.tar.gz > SHA256SUMS
+      # The notes: the section of the version in CHANGELOG.md.
+      - run: awk -v v="${GITHUB_REF_NAME#v}" '/^## \[/ { p = index($0, "[" v "]") > 0; next } /^\[/ { p = 0 } p' CHANGELOG.md > notes.md
+      - run: gh release create "$GITHUB_REF_NAME" out/swtpm-redist-*.tar.gz out/SHA256SUMS --title "swtpm-redistgen $GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

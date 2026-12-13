@@ -1,0 +1,14 @@
+Package: swtpm12-service
+Version: @VERSION@
+Architecture: all
+Maintainer: her_on-swtpm-redistgen
+Installed-Size: @SIZE@
+Depends: swtpm (>= 0.10), systemd, kmod
+Recommends: swtpm-tools
+Section: admin
+Priority: optional
+Homepage: https://github.com/obyvatelkcx58/her_on-swtpm-redistgen
+Description: swtpm as a TPM 1.2 of this host (obsolete)
+ swtpm12.service runs swtpm as a TPM 1.2 with the vTPM proxy of the kernel and
+ links its device as /dev/swtpm12-tpm. TPM 1.2 is obsolete: swtpm20-service
+ gives the TPM 2.0 of today's software.

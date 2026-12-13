@@ -1,0 +1,8 @@
+{
+    "recommendations": [
+        "davidanson.vscode-markdownlint",
+        "pkief.material-icon-theme",
+        "redhat.vscode-yaml",
+        "timonwong.shellcheck"
+    ]
+}

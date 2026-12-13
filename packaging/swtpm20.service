@@ -1,0 +1,23 @@
+[Unit]
+Description=swtpm TPM 2.0 (/dev/swtpm20-tpm, /dev/swtpm20-tpmrm)
+Documentation=man:swtpm(8)
+# Containers given /dev/swtpm20-tpm start after it.
+Before=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/swtpm20
+ExecStart=/usr/libexec/swtpm20/swtpm20 run
+ExecStartPost=/usr/libexec/swtpm20/swtpm20 wait
+ExecStopPost=/usr/libexec/swtpm20/swtpm20 cleanup
+KillMode=mixed
+Restart=on-failure
+RestartSec=2
+StateDirectory=swtpm/swtpm20
+StateDirectoryMode=0700
+RuntimeDirectory=swtpm20
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

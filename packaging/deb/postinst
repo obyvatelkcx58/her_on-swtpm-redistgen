@@ -1,0 +1,25 @@
+#!/bin/sh
+# postinst of @NAME@-service, a template that build-in-container.sh fills in
+# (@NAME@: swtpm20 or swtpm12): enables and (re)starts @NAME@.service as
+# dh_installsystemd does.
+set -e
+
+unit=@NAME@.service
+
+if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
+    deb-systemd-helper unmask "$unit" >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null || true
+    else
+        deb-systemd-helper update-state "$unit" >/dev/null || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        if [ -n "$2" ]; then
+            action=restart
+        else
+            action=start
+        fi
+        deb-systemd-invoke "$action" "$unit" >/dev/null || true
+    fi
+fi

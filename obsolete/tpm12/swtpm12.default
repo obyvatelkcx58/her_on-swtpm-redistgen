@@ -1,0 +1,13 @@
+# Settings of swtpm12.service (TPM 1.2, obsolete); sudo systemctl restart swtpm12
+# after a change. See /usr/libexec/swtpm12/swtpm12.
+
+# auto: the vTPM proxy of the kernel (/dev/tpmN), else a CUSE device (WSL), else
+# TCP only; or vtpm-proxy, cuse or socket.
+#SWTPM_MODE=auto
+
+# TCP port of the control channel on 127.0.0.1 (swtpm_ioctl --tcp 127.0.0.1:2323);
+# empty: none.
+#SWTPM_CTRL_PORT=2323
+
+# TCP port of the TPM on 127.0.0.1 in socket mode (TCTI swtpm:port=2324).
+#SWTPM_SERVER_PORT=2324

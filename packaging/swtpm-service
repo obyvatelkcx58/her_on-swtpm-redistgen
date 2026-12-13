@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# The program of the swtpm services, installed under two names; the name picks
+# the TPM, all else is the same:
+#   swtpm20  TPM 2.0: /usr/libexec/swtpm20/swtpm20 of swtpm20-service,
+#            swtpm20.service
+#   swtpm12  TPM 1.2, obsolete: /usr/libexec/swtpm12/swtpm12 of
+#            swtpm12-service, swtpm12.service (obsolete/tpm12)
+#
+# Usage: swtpm20|swtpm12 run|wait|cleanup
+#   run      ExecStart: starts swtpm in the mode of SWTPM_MODE, links its
+#            devices as /dev/<name>-tpm and, TPM 2.0 only, /dev/<name>-tpmrm,
+#            and stays until swtpm ends; SIGTERM stops swtpm, which saves the
+#            TPM state
+#   wait     ExecStartPost: waits until run is ready, the unit is active then
+#   cleanup  ExecStopPost: removes the links
+#
+# Modes:
+#   auto        vtpm-proxy when the kernel has the vTPM proxy, else cuse when the
+#               kernel and swtpm have CUSE, else socket
+#   vtpm-proxy  /dev/tpmN (and /dev/tpmrmN, TPM 2.0) of the vTPM proxy of the
+#               kernel (module tpm_vtpm_proxy), what the links point to
+#   cuse        the CUSE device /dev/<name>-cuse, for kernels without the vTPM
+#               proxy (WSL): the links point to it, there is no resource manager
+#               of the kernel
+#   socket      the TPM on TCP 127.0.0.1:SWTPM_SERVER_PORT, for the TCTI
+#               swtpm:port=<port>; no devices
+#
+# Environment (/etc/default/swtpm20, /etc/default/swtpm12):
+#   SWTPM_MODE         auto (default), vtpm-proxy, cuse or socket
+#   SWTPM_CTRL_PORT    TCP port of the control channel on 127.0.0.1 (swtpm_ioctl
+#                      --tcp), default 2322 (TPM 2.0), 2323 (TPM 1.2); empty:
+#                      none. CUSE has none, its control channel is the device
+#   SWTPM_SERVER_PORT  TCP port of the TPM in socket mode, default 2321 (TPM 2.0),
+#                      2324 (TPM 1.2)
+#   SWTPM_NAME         name of the links and of the CUSE device, default the name
+#                      of the program
+#   SWTPM_DEV_DIR      the device directory, default /dev
+#   SWTPM_TIMEOUT      seconds to wait for swtpm, default 30
+#   STATE_DIRECTORY    the TPM state, default /var/lib/swtpm/<name>
+#   RUNTIME_DIRECTORY  files of run, default /run/<name>
+set -euo pipefail
+
+if [[ ${0##*/} == swtpm12 ]]; then
+    # TPM 1.2: no --tpm2; with the vTPM proxy it takes commands without an INIT.
+    tpm_version=1.2 tpm_args=() vtpm_args=(--flags not-need-init) ctrl_default=2323 server_default=2324
+else
+    tpm_version=2.0 tpm_args=(--tpm2) vtpm_args=() ctrl_default=2322 server_default=2321
+fi
+mode=${SWTPM_MODE:-auto}
+ctrl_port=${SWTPM_CTRL_PORT-$ctrl_default}
+server_port=${SWTPM_SERVER_PORT:-$server_default}
+name=${SWTPM_NAME:-swtpm${tpm_version/./}}
+dev=${SWTPM_DEV_DIR:-/dev}
+timeout=${SWTPM_TIMEOUT:-30}
+state=${STATE_DIRECTORY:-/var/lib/swtpm/$name}
+run_dir=${RUNTIME_DIRECTORY:-/run/$name}
+tpm_link=$dev/$name-tpm
+tpmrm_link=$dev/$name-tpmrm
+
+log() {
+    echo "$name: $*" >&2
+}
+
+# Ends run with error $*, which wait passes on.
+fail() {
+    log "ERROR: $*"
+    printf '%s\n' "$*" >"$run_dir/failed" 2>/dev/null || true
+    exit 1
+}
+
+# Succeeds when device $2 is there, after loading kernel module $1 if needed.
+load() {
+    local i
+
+    [[ -e $dev/$2 ]] || modprobe "$1" >/dev/null 2>&1 || true
+    for ((i = 0; i < 10; i++)); do
+        [[ -e $dev/$2 ]] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+has_vtpm_proxy() {
+    load tpm_vtpm_proxy vtpmx
+}
+
+has_cuse() {
+    swtpm cuse --help >/dev/null 2>&1 && load cuse cuse
+}
+
+vtpm_proxy_hint() {
+    case "$(uname -r)" in
+        *microsoft*) echo "the WSL kernel $(uname -r) has no vTPM proxy (tpm_vtpm_proxy)" ;;
+        *) echo "no vTPM proxy in the kernel $(uname -r): no module tpm_vtpm_proxy (Ubuntu: sudo apt-get install linux-modules-extra-$(uname -r))" ;;
+    esac
+}
+
+cuse_hint() {
+    if ! swtpm cuse --help >/dev/null 2>&1; then
+        echo "this swtpm has no CUSE (built without it, as Fedora's swtpm is)"
+    else
+        echo "no CUSE in the kernel $(uname -r): no /dev/cuse (module cuse)"
+    fi
+}
+
+# Succeeds when TCP port $1 listens on this host.
+listening() {
+    local port
+
+    printf -v port ':%04X' "$1"
+    awk -v port="$port" '$4 == "0A" && substr($2, length($2) - 4) == port { found = 1 }
+        END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+remove_links() {
+    local link
+
+    for link in "$tpm_link" "$tpmrm_link"; do
+        [[ -L $link ]] && rm -f "$link"
+    done
+    return 0
+}
+
+run() {
+    local out pidfile pid='' tpm='' tpmrm='' status=0 stopping='' i
+    local ctrl=()
+
+    mkdir -p "$state" "$run_dir"
+    rm -f "$run_dir/ready" "$run_dir/failed"
+    case "$mode" in
+        auto)
+            if has_vtpm_proxy; then
+                mode=vtpm-proxy
+            elif has_cuse; then
+                mode=cuse
+                log "$(vtpm_proxy_hint): CUSE instead"
+            else
+                mode=socket
+                log "$(vtpm_proxy_hint), $(cuse_hint): the TPM is on TCP only"
+            fi
+            ;;
+        vtpm-proxy) has_vtpm_proxy || fail "$(vtpm_proxy_hint)" ;;
+        cuse) has_cuse || fail "$(cuse_hint)" ;;
+        socket) ;;
+        *) fail "SWTPM_MODE must be auto, vtpm-proxy, cuse or socket, not '$mode'" ;;
+    esac
+    [[ -n $ctrl_port && $mode != cuse ]] && ctrl=(--ctrl "type=tcp,port=$ctrl_port")
+
+    # The AppArmor profile of swtpm lets it write in /tmp (private to the unit).
+    out=$(mktemp)
+    pidfile=$out.pid
+    trap 'rm -f "$out" "$pidfile"' EXIT
+    case "$mode" in
+        vtpm-proxy)
+            swtpm chardev --vtpm-proxy "${tpm_args[@]}" --tpmstate "dir=$state" "${ctrl[@]}" \
+                "${vtpm_args[@]}" >"$out" &
+            pid=$!
+            ;;
+        socket)
+            swtpm socket "${tpm_args[@]}" --tpmstate "dir=$state" --server "type=tcp,port=$server_port" \
+                "${ctrl[@]}" --flags not-need-init,startup-clear >"$out" &
+            pid=$!
+            ;;
+        cuse)
+            # It goes into the background and writes its PID when the device is there.
+            swtpm cuse "${tpm_args[@]}" -n "$name-cuse" --tpmstate "dir=$state" \
+                --flags not-need-init,startup-clear --pid "file=$pidfile" >"$out" 2>&1 ||
+                fail "swtpm cuse: $(<"$out")"
+            ;;
+    esac
+
+    for ((i = 0; i < timeout * 10; i++)); do
+        case "$mode" in
+            vtpm-proxy)
+                # "New TPM device: /dev/tpm1 (major/minor = 253/1)"; TPM 2.0 has /dev/tpmrm1 too.
+                tpm=$(sed -n 's/^New TPM device: \([^ ]*\) .*/\1/p' "$out" | head -n 1)
+                [[ $tpm_version == 2.0 ]] && tpmrm=${tpm%/*}/tpmrm${tpm##*/tpm}
+                [[ -n $tpm && -e $tpm ]] && { [[ -z $tpmrm ]] || [[ -e $tpmrm ]]; } && break
+                ;;
+            cuse)
+                tpm=$dev/$name-cuse
+                [[ $tpm_version == 2.0 ]] && tpmrm=$tpm
+                [[ -s $pidfile && -e $tpm ]] && pid=$(<"$pidfile") && break
+                ;;
+            socket)
+                listening "$server_port" && break
+                ;;
+        esac
+        if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+            fail "swtpm ended: $(<"$out")"
+        fi
+        sleep 0.1
+    done
+    if ((i == timeout * 10)); then
+        [[ -n $pid ]] && kill "$pid" 2>/dev/null
+        fail "swtpm not ready after $timeout s: $(<"$out")"
+    fi
+
+    if [[ $mode == socket ]]; then
+        log "TPM $tpm_version (socket): 127.0.0.1:$server_port, TCTI swtpm:port=$server_port"
+    else
+        ln -sfn "$tpm" "$tpm_link"
+        if [[ -n $tpmrm ]]; then
+            ln -sfn "$tpmrm" "$tpmrm_link"
+            log "TPM $tpm_version ($mode): $tpm_link -> $tpm, $tpmrm_link -> $tpmrm"
+        else
+            log "TPM $tpm_version ($mode): $tpm_link -> $tpm"
+        fi
+    fi
+    if ((${#ctrl[@]})); then
+        log "control channel: 127.0.0.1:$ctrl_port"
+    fi
+    printf 'TPM_VERSION=%s\nMODE=%s\nTPM=%s\nTPMRM=%s\n' "$tpm_version" "$mode" "$tpm" "$tpmrm" \
+        >"$run_dir/ready"
+
+    trap 'stopping=1; kill -TERM "$pid" 2>/dev/null || true' TERM INT
+    if [[ $mode == cuse ]]; then
+        # Not a child of this shell: no exit status.
+        while kill -0 "$pid" 2>/dev/null; do
+            sleep 1 &
+            wait $! || true
+        done
+        status=1
+    else
+        while :; do
+            wait "$pid" && status=0 || status=$?
+            kill -0 "$pid" 2>/dev/null || break
+        done
+    fi
+    remove_links
+    rm -f "$run_dir/ready"
+    [[ -z $stopping ]] || exit 0
+    log "swtpm ended (exit status $status)"
+    ((status == 0)) || exit 1
+}
+
+wait_ready() {
+    local i
+
+    for ((i = 0; i < timeout * 10; i++)); do
+        [[ -e $run_dir/ready ]] && return 0
+        [[ -e $run_dir/failed ]] && return 1
+        sleep 0.1
+    done
+    log "ERROR: swtpm not ready after $timeout s"
+    return 1
+}
+
+case "${1:-}" in
+    run) run ;;
+    wait) wait_ready ;;
+    cleanup) remove_links ;;
+    *)
+        echo "Usage: ${0##*/} run|wait|cleanup" >&2
+        exit 2
+        ;;
+esac

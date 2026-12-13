@@ -1,0 +1,13 @@
+# Settings of swtpm20.service (TPM 2.0); sudo systemctl restart swtpm20 after a
+# change. See /usr/libexec/swtpm20/swtpm20.
+
+# auto: the vTPM proxy of the kernel (/dev/tpmN, /dev/tpmrmN), else a CUSE
+# device (WSL), else TCP only; or vtpm-proxy, cuse or socket.
+#SWTPM_MODE=auto
+
+# TCP port of the control channel on 127.0.0.1 (swtpm_ioctl --tcp 127.0.0.1:2322);
+# empty: none.
+#SWTPM_CTRL_PORT=2322
+
+# TCP port of the TPM on 127.0.0.1 in socket mode (TCTI swtpm:port=2321).
+#SWTPM_SERVER_PORT=2321
